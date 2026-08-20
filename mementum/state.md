@@ -7,6 +7,9 @@
   - A provider-pluggable LLM wrapper with OpenAI and Anthropic providers.
   - A minimal FastAPI LangChain service packaged as `projects/langchain_service`.
 - A custom durable agent-flow runtime is fully implemented under `components/xagent/agent_flow/` with CLI and HTTP entrypoints under `bases/xagent/`.
+- The active mobile coding-agent gateway design defines a single-user, self-hosted,
+  Codex-first mobile experience with configurable capability policy; see
+  `mementum/knowledge/mobile-coding-agent-gateway-design.md`.
 - All 12 stages of `mementum/knowledge/replay-resume-agent-implementation-plan.md` are complete on branch `replay-resume-implementation`.
 - Project memory lives under `mementum/` and is for engineering context only.
 - Reusable coding-agent workflow prompts live under `prompts/`; project-memory maintenance workflows live under `skills/mementum-memory/`.
@@ -84,3 +87,4 @@
 - `bases/xagent/demo_ui/`
 - `development/config/api-http.dev.yaml`
 - `mementum/knowledge/demo-ui-design.md`
+- `mementum/knowledge/mobile-coding-agent-gateway-design.md`

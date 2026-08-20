@@ -1,6 +1,6 @@
 ---
 title: Mobile Coding Agent Gateway Design
-status: draft
+status: active
 category: design
 tags: [mobile, react-native, expo, audio, files, coding-agent, acp, gateway, codex, claude, pi]
 related:
@@ -13,7 +13,8 @@ related:
 
 ## Status
 
-This is a working design proposal. It is not yet an approved implementation contract.
+This is the active design for the mobile coding-agent gateway. It is the maintained
+source of architectural and product decisions for implementation and review.
 
 ## Guiding Product Principle
 
