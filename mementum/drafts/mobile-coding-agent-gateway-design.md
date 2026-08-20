@@ -15,7 +15,22 @@ related:
 
 This is a working design proposal. It is not yet an approved implementation contract.
 
-The current proposed decisions are:
+## Guiding Product Principle
+
+The primary product objective is to make using a coding agent from a mobile phone
+seamless and highly productive. Design and implementation choices should:
+
+- minimize prompts, confirmations, approvals, and mobile operating-system
+  permissions when the system can safely proceed under explicit server-side policy
+- maximize agent capability and autonomy within the configured capability ceiling
+- preserve fast access to human judgment, control, and recovery when the agent is
+  materially blocked, an important choice is ambiguous, or policy requires it
+
+When tradeoffs remain, prefer fewer interruptions and greater useful capability,
+provided actions remain explicitly configured, observable, and recoverable where
+practical.
+
+The discussion-approved decisions incorporated in this draft are:
 
 1. Use stable Agent Client Protocol (ACP) v1 semantics as the common coding-agent
    interface. Run all Codex-, Claude-, and pi-specific adapters beside the coding
@@ -28,6 +43,20 @@ The current proposed decisions are:
    workspace assignment and an ordered series of agent turns. Separate command
    delivery, native-agent execution, repository state, and human review so that
    completion and recovery are explicit rather than inferred from a final message.
+4. Start with a single-user, self-hosted deployment where the gateway, runner, and
+   Codex adapter share one VM. The phone reaches the gateway over a private network;
+   agent-native ports remain local to the VM.
+5. Make authentication, limits, filesystem scope, command execution, network use,
+   privileged operations, and external actions server-configurable. Server startup
+   policy defines the capability ceiling; a mobile client can select or request only
+   a subset of that ceiling.
+6. Optimize for promptless productive use. A named policy profile classifies each
+   operation as `allow`, `ask`, or `deny`; ordinary configured work proceeds without
+   mobile approval, while material questions and explicitly interactive policy rules
+   become durable mobile requests.
+7. Use Codex app-server for the first vertical slice. Add Claude and pi behind the
+   same VM-side adapter interface after the Codex path and common conformance suite
+   are working.
 
 ## 1. Context
 
@@ -50,7 +79,8 @@ not need to implement or track those differences.
 
 - Present one mobile interaction model across Codex, Claude, and pi.
 - Stream assistant messages, plans, tool activity, terminal activity, and status.
-- Preserve human-in-the-loop approvals and agent questions.
+- Preserve agent questions and policy-driven approvals without requiring routine
+  mobile interaction for operations already authorized by server configuration.
 - Resume after the mobile app, network, gateway, runner, or agent process reconnects.
 - Keep provider credentials and repository access off the mobile device.
 - Allow agent-native features without weakening the common protocol.
@@ -61,7 +91,8 @@ not need to implement or track those differences.
 ## 3. Non-goals
 
 - Reimplementing the Codex, Claude, or pi agent loops.
-- Giving the mobile app arbitrary shell or filesystem access to the VM.
+- Letting the mobile app exceed the server-configured shell, filesystem, network,
+  privilege, or external-action capability ceiling.
 - Treating MCP as the client-to-agent control protocol.
 - Guaranteeing that every agent exposes identical capabilities.
 - Standardizing raw chain-of-thought or other private model reasoning.
@@ -74,13 +105,19 @@ not need to implement or track those differences.
 Adopt three protocol layers:
 
 1. **Mobile gateway protocol** over authenticated HTTPS and secure WebSocket (WSS).
-   This layer owns mobile authentication, audio and artifact upload, durable event
+   This layer owns mobile authentication, artifact upload, durable event
    delivery, reconnect, push-notification integration, and multi-device concerns.
 2. **ACP v1 semantic boundary** inside the VM runner. This layer normalizes sessions,
    prompts, streamed updates, cancellation, capabilities, permissions, and
    elicitation across coding agents.
 3. **Agent-native protocol** behind a replaceable adapter: Codex app-server, Claude
    Agent SDK or stream-json, and pi RPC.
+
+For the first deployment, all three logical layers run on one VM. The mobile client
+connects to the gateway through the private network, the gateway talks to the runner
+over loopback or a Unix-domain socket, and the runner reaches adapters and native
+agents over local IPC. Keeping the boundaries logical preserves a later relay or
+multi-runner path without imposing one on the initial deployment.
 
 The mobile app contains one gateway client. Provider-specific adapters run only on
 the VM side. Provider-specific UI is capability-driven rather than implemented as
@@ -112,7 +149,7 @@ not belong in an agent adapter:
 - application authentication and device authorization
 - durable ordered events and replay cursors
 - idempotent command submission
-- audio and large artifact transfer
+- large artifact transfer
 - push notifications
 - retention and deletion policies
 - runner discovery and routing
@@ -149,8 +186,9 @@ and iOS regression testing.
 |---|---|---|
 | Application shell and navigation | React Native, TypeScript, and `expo-router` | Shared Android/iOS screens, typed routes, deep links, and notification routing |
 | Live agent connection | React Native global `WebSocket` | Authenticated WSS commands and live events while the app is active |
-| REST and uploads | React Native `fetch` | Authentication, session history, audio upload, and artifact transfer |
-| Audio recording and playback | `expo-audio` | Push-to-talk recording and playback of generated audio artifacts |
+| REST and uploads | React Native `fetch` | Authentication, session history, and artifact transfer |
+| Device speech-to-text | `expo-speech-recognition` | Push-to-talk transcription through Android and iOS native recognition APIs |
+| Audio recording and playback | `expo-audio` | Optional retained recording and playback of generated audio artifacts |
 | Device text-to-speech | `expo-speech` | Optional spoken playback of final agent responses |
 | File selection | `expo-document-picker` | Android/iOS system document picker |
 | Local files and downloads | `expo-file-system` | Temporary uploads, downloaded artifacts, and controlled cache storage |
@@ -159,7 +197,7 @@ and iOS regression testing.
 | Product credentials | `expo-secure-store` | Small secrets such as refresh tokens and a local database key |
 | Local session cache | `expo-sqlite` | Event cursor, session summaries, outbox, drafts, and limited offline cache |
 | Push notifications | `expo-notifications` | Approval, elicitation, failure, and completion notifications |
-| Authentication redirects | `expo-auth-session` | OIDC/OAuth authorization-code flow with PKCE |
+| Authentication redirects, if later needed | `expo-auth-session` | Deferred OIDC/OAuth authorization-code flow with PKCE; version 1 uses device pairing |
 | Long event and conversation lists | `@shopify/flash-list` | Virtualized messages, tool activity, and audit entries |
 | Agent Markdown and code output | `react-native-enriched-markdown` | Streaming CommonMark/GFM, code highlighting, and accessible native rendering |
 | Protocol validation | Generated TypeScript types plus `zod` | Compile-time types and runtime validation of untrusted gateway messages |
@@ -190,19 +228,24 @@ reasoning.
 
 The first audio experience is push-to-talk, not a continuous voice call:
 
-1. Request microphone permission in context when the user first records.
-2. Record with `expo-audio` into application-controlled temporary storage.
-3. Upload the recording over HTTPS using the artifact path, not the WebSocket.
-4. Transcribe it at the gateway into canonical text.
-5. Let the human review and edit the transcript before submission when practical.
-6. Submit the transcript through the same idempotent prompt command used for typed
-   text.
-7. Delete temporary audio according to an explicit local and server retention
-   policy.
+1. Request microphone permission in context when the human first records.
+2. Use `expo-speech-recognition` to invoke Android `SpeechRecognizer` or Apple's
+   Speech framework and produce text on the mobile side.
+3. Default to `requiresOnDeviceRecognition`; check locale and model availability
+   before recording and offer the platform's model-download flow where supported.
+4. If on-device recognition is unavailable, fail closed to typed input unless the
+   human has explicitly enabled network-backed system recognition in mobile
+   settings. This fallback may send audio to Apple, Google, or the configured system
+   recognizer, but it still does not upload raw audio to this product's gateway.
+5. Put the transcript in the normal editable prompt composer. Pressing Send confirms
+   it; do not add a separate confirmation dialog. A configurable auto-send mode may
+   submit a final transcript directly when desired.
+6. Submit the text through the same idempotent prompt command used for typed input.
 
-Device keyboard dictation is naturally compatible because it also produces text.
-On-device transcription can be added later without changing the gateway prompt
-contract.
+Do not persist or upload raw audio by default. `expo-audio` remains available for an
+explicit record-and-attach workflow, but that is separate from ordinary dictation
+and follows artifact retention policy. Device keyboard dictation is also compatible
+because it produces canonical text.
 
 Continuous low-latency duplex audio is deferred. If it becomes a primary product
 requirement, evaluate WebRTC and a dedicated native audio-session module inside an
@@ -241,14 +284,27 @@ For file input:
 - Send only the resulting artifact reference in commands and WebSocket events.
 - Avoid base64 encoding large files in JSON.
 
+The gateway stores each upload in a session-specific directory outside the
+repository. The runner grants the agent read-only access to that exact directory;
+content enters the worktree only through an explicit copy requested by the human or
+agent workflow.
+
 For file output:
 
-- Receive artifact metadata in the ordered event stream.
+- Receive artifact metadata in the ordered event stream. An authorized artifact may
+  originate from the worktree, the session directory, or any canonical VM path
+  permitted by server startup policy; configuring `/` as a download root permits
+  arbitrary VM paths.
 - Download on demand with `expo-file-system`.
 - Preview allowlisted text and image formats in the app.
 - Use `expo-sharing` for PDFs, archives, and formats handled better by another app.
-- Require an explicit tap before downloading or opening untrusted output.
+- Require an explicit tap before opening untrusted output. A configured workflow may
+  download an artifact without an additional approval prompt.
 - Never automatically execute, install, or open an executable or unknown file type.
+
+The runner resolves symlinks before path authorization. It may serve regular files
+and create archives from authorized directories, but it always rejects device files,
+sockets, and other special filesystem objects.
 
 Local uploads and downloads are runtime data. Cache them minimally, delete them on
 logout or expiry, and do not include their content in application logs.
@@ -267,10 +323,11 @@ Use SQLite for:
 - artifact metadata
 - a bounded event cache when offline access is explicitly enabled
 
-Because transcripts and code can be sensitive, decide whether offline transcript
-storage is a product requirement. If it is, use SQLCipher support with a key held in
-secure storage and define deletion behavior. If it is not, persist only cursor and
-summary data and refetch authorized content from the gateway.
+Full offline transcript caching is configurable. The default first version persists
+only cursors, drafts, summaries, and bounded recently viewed content, then refetches
+authorized history from the gateway. If longer offline content storage is enabled,
+use SQLCipher support with a key held in secure storage and apply the configured
+device-cache retention window.
 
 ### 5.8 Foreground, background, and notifications
 
@@ -284,11 +341,15 @@ Use this lifecycle instead:
 - Persist the last applied event sequence before acknowledging delivery.
 - Close or tolerate loss of the socket when the app is suspended.
 - Let the coding agent continue on the VM and let the gateway retain events.
-- Send a push notification for durable user action, failure, or completion.
+- When enabled, send an APNs/FCM push notification for durable user action, failure,
+  or completion. The payload contains only an opaque session/event identifier.
 - Deep-link notification taps to the relevant session.
 - On foreground or reconnect, replay events after the saved sequence before
   switching back to live delivery.
 - Use background tasks only for opportunistic cleanup or bounded synchronization.
+
+Push is deployment-configurable because it requires outbound access to platform
+services. When disabled, the app uses foreground reconnect and explicit refresh.
 
 ### 5.9 Build and test implications
 
@@ -338,10 +399,12 @@ Model a mobile coding interaction as four related but distinct durable records:
 4. A **command** records delivery of a state-changing request from a client through
    the gateway and runner. Command delivery state must not be used as turn state.
 
-The initial implementation should permit at most one active turn per session.
-Steering and queued follow-ups are explicit commands against that turn; they are not
-parallel turns. A provider adapter may advertise greater concurrency later, but the
-gateway must not infer it from transport concurrency.
+The initial implementation should permit at most one active turn per session and,
+by default, one active agent turn on the VM. Additional sessions may be queued. The
+VM-wide concurrency limit is configurable according to available resources.
+Steering and queued follow-ups are explicit commands against the active turn; they
+are not parallel turns. A provider adapter may advertise greater concurrency later,
+but the gateway must not infer it from transport concurrency.
 
 ### 6.2 Sources of authority
 
@@ -369,13 +432,15 @@ flowchart TD
     C -->|"Yes"| D["Create task and isolated workspace assignment"]
     D --> E["Record baseline commit, branch, dirty state, policy, and capabilities"]
     E --> F["Create or resume native agent session"]
-    F --> G["Stage text, reviewed transcript, and uploaded artifact references"]
+    F --> G["Stage canonical text and uploaded artifact references"]
     G --> H["Persist prompt command and assign command ID"]
     H --> I["Runner delivers once and records native correlation"]
     I --> J["Agent turn running"]
     J --> K{"Agent needs a tool, permission, or answer?"}
-    K -->|"Tool allowed"| L["Execute under workspace, process, network, and resource policy"]
-    K -->|"Human action"| M["Persist request; notify; wait for one valid resolution"]
+    K -->|"Policy auto-allows"| L["Execute under snapshotted capability policy"]
+    K -->|"Policy asks or answer required"| M["Persist request; notify; wait for one valid resolution"]
+    K -->|"Beyond capability ceiling"| K1["Deny with structured reason"]
+    K1 --> J
     M --> J
     L --> N["Stream progress; verify files and command outcomes"]
     N --> J
@@ -385,11 +450,12 @@ flowchart TD
     O -->|"Completed"| Q["Build structured result from agent output and verified workspace"]
     P --> Q
     Q --> R["Present final reply, diff, tests, artifacts, warnings, usage, and Git state"]
-    R --> S{"Human decision"}
-    S -->|"Request changes"| G
+    R --> S{"Optional human action"}
+    S -->|"Continue or request changes"| G
     S -->|"Accept"| T["Mark task accepted"]
-    S -->|"Close without acceptance"| U["Mark task closed"]
-    T --> V{"Separate publish action authorized?"}
+    S -->|"Close"| U["Mark task closed"]
+    S -->|"No action"| W
+    T --> V{"Future publish capability enabled and authorized?"}
     V -->|"No"| W["Retain or clean workspace per policy"]
     V -->|"Yes"| X["Commit, push, PR, deploy, or external write under explicit scope"]
     X --> W
@@ -470,7 +536,8 @@ state.
 
 Before a prompt becomes eligible for delivery:
 
-- audio has been transcribed and the selected transcript confirmed
+- audio has become canonical text; pressing Send is confirmation unless configured
+  auto-send is enabled
 - every attachment upload is complete and bound by artifact ID, size, MIME type,
   and content hash
 - configured malware and content checks have completed
@@ -490,21 +557,24 @@ runner records at least:
 - owning task/session and lease revision
 - current commit, changed paths, and workspace health
 
-A pre-existing dirty workspace must be rejected by default. Supporting one requires
-an explicit product mode that records the baseline diff and warns that rollback and
-attribution are less reliable.
+A pre-existing dirty workspace is rejected in the first version. Each task receives
+a runner-created Git worktree from a user-selected ref beneath a configured
+repository root.
 
 Only one mutating session may hold a workspace lease at a time. Read-only sessions
 may share a repository only when the runner can guarantee that their view will not
 change unexpectedly. Lease expiry never grants permission to delete a worktree;
 cleanup is a separate, recoverable operation.
 
-The agent may edit files and run local validation when the session policy permits
-it. It must not commit, amend, push, create a pull request, deploy, send messages,
-or mutate another external system unless the human authorizes that distinct action
-and target. A final reply claiming that tests passed or files changed is advisory;
-the runner derives the final Git state and records executed validation commands and
-exit status independently.
+The agent may edit files, run commands and local validation, access the network, and
+create a local commit when the session policy permits it. A commit is created only
+when requested by the human or selected workflow; turns are not committed
+automatically. Push, pull-request creation, deployment, messaging, purchasing, and
+other external mutations are outside the first-version capability set. Later
+versions may expose them as independently configurable capabilities. A final reply
+claiming that tests passed or files changed is advisory; the runner derives the
+final Git state and records executed validation commands and exit status
+independently.
 
 ### 6.7 Structured completion and human review
 
@@ -534,9 +604,11 @@ concatenating unconfirmed deltas. Workspace fields come from runner inspection, 
 from model text. Large diffs and logs remain authorized artifacts.
 
 Turn completion moves the task to `review_ready`; it does not mark it `accepted`.
-The human can accept, request changes in a new turn, or close the task. Publishing
-actions remain separate after acceptance so that approving code does not implicitly
-authorize an external side effect.
+Acceptance is optional metadata, not a modal gate: the human may immediately send a
+follow-up, leave the task in review, accept it, or close it. No change requires a
+desktop review; the mobile app provides the full paginated diff and terminal output
+on demand. Publishing actions remain distinct capabilities so that reviewing code
+does not implicitly authorize an external side effect.
 
 ## 7. Component and Communication Flow
 
@@ -544,64 +616,60 @@ authorize an external side effect.
 flowchart LR
     subgraph Phone["React Native and Expo mobile app"]
         UI["Android or iOS UI"]
-        Audio["Audio capture"]
+        STT["Native speech recognition<br/>on-device by default"]
+        TTS["Native text-to-speech"]
         Client["Common gateway client"]
         UI <--> Client
-        Audio -->|"audio file or transcript"| Client
+        UI --> STT -->|"editable text"| Client
+        Client -->|"final response"| TTS --> UI
     end
 
-    subgraph Control["Gateway control plane"]
-        API["HTTPS API<br/>auth, sessions, uploads, history"]
-        WS["WSS broker<br/>commands and live events"]
-        Log[("Durable ordered event log")]
-        Speech["Speech-to-text service"]
-        Push["FCM or APNs notifier"]
+    subgraph VM["Single-user coding-agent VM"]
+        API["Gateway HTTPS API<br/>pairing, sessions, artifacts, history"]
+        WS["Gateway WSS broker<br/>commands and live events"]
+        Log[("SQLite command and event store")]
+        Runner["Runner daemon<br/>workspace and process policy"]
+        Common["ACP-shaped adapter boundary<br/>common events plus extensions"]
+        Push["Optional APNs or FCM notifier"]
+
         API <--> Log
         WS <--> Log
-        Speech -->|"transcript for human review"| API
         Log --> Push
-    end
+        API <-->|"loopback or Unix socket"| Runner
+        WS <-->|"loopback or Unix socket"| Runner
+        Runner <--> Common
 
-    Client <-->|"HTTPS"| API
-    Client <-->|"authenticated WSS"| WS
-    Client -->|"audio upload"| API
-    API --> Speech
-    Push -.->|"approval or completion notification"| UI
-
-    subgraph VM["Coding-agent VM"]
-        Runner["Runner daemon<br/>process supervision and routing"]
-        ACP["ACP v1 client boundary<br/>capabilities, sessions, prompts, updates"]
-        Runner <--> ACP
-
-        subgraph CodexFlow["Codex path"]
-            CodexAdapter["Codex ACP adapter"]
+        subgraph CodexFlow["Codex first"]
+            CodexAdapter["Codex adapter"]
             Codex["codex app-server"]
-            CodexAdapter <-->|"Codex JSON-RPC over JSONL stdio"| Codex
+            CodexAdapter <-->|"JSON-RPC over JSONL stdio"| Codex
         end
 
-        subgraph ClaudeFlow["Claude path"]
-            ClaudeAdapter["Claude ACP adapter"]
+        subgraph ClaudeFlow["Claude later"]
+            ClaudeAdapter["Claude adapter"]
             Claude["Claude Agent SDK or CLI"]
             ClaudeAdapter <-->|"SDK stream or stream-json"| Claude
         end
 
-        subgraph PiFlow["pi path"]
-            PiAdapter["pi ACP adapter"]
+        subgraph PiFlow["pi later"]
+            PiAdapter["pi adapter"]
             Pi["pi --mode rpc"]
-            PiAdapter <-->|"pi bidirectional JSONL RPC"| Pi
+            PiAdapter <-->|"bidirectional JSONL RPC"| Pi
         end
 
-        ACP <-->|"ACP over stdio"| CodexAdapter
-        ACP <-->|"ACP over stdio"| ClaudeAdapter
-        ACP <-->|"ACP over stdio"| PiAdapter
+        Common <--> CodexAdapter
+        Common <--> ClaudeAdapter
+        Common <--> PiAdapter
     end
 
-    WS <-->|"runner-initiated mTLS WSS<br/>commands, events, acknowledgements"| Runner
+    Client <-->|"HTTPS over private network"| API
+    Client <-->|"live WSS over private network"| WS
+    Push -.->|"opaque attention or completion ID"| UI
 ```
 
-The runner initiates its connection to the gateway. The VM does not require a public
-inbound agent port. For a single-machine development deployment, the gateway and
-runner may be colocated while preserving the same logical boundary.
+Only the gateway is reachable from the phone. Native agent protocols remain local
+to the VM. A later relay or separate runner can replace the loopback transport
+without changing the mobile protocol.
 
 ## 8. End-to-End Turn, Approval, and Reconnect Flow
 
@@ -615,12 +683,10 @@ sequenceDiagram
     participant Adapter as Selected ACP adapter
     participant Agent as Codex, Claude, or pi
 
-    Human->>Mobile: Enter text or record audio
+    Human->>Mobile: Enter text or use push-to-talk
     opt Audio input
-        Mobile->>Gateway: Upload audio over HTTPS
-        Gateway->>Gateway: Transcribe recording
-        Gateway-->>Mobile: Return transcript for review
-        Human->>Mobile: Confirm or edit transcript
+        Mobile->>Mobile: Transcribe with native speech recognition
+        Mobile->>Mobile: Place editable transcript in prompt composer
     end
     Mobile->>Gateway: Submit prompt with idempotency key
     Gateway->>Gateway: Persist command and expected session revision
@@ -641,7 +707,10 @@ sequenceDiagram
         Gateway-->>Mobile: Stream durable event over WSS
     end
 
-    opt Agent requires permission or user input
+    alt Operation is auto-allowed by policy
+        Runner->>Adapter: Continue without mobile approval
+        Adapter->>Agent: Return allowed tool result or authorization
+    else Agent requires policy decision or user input
         Agent-->>Adapter: Native approval or elicitation request
         Adapter-->>Runner: ACP permission or elicitation request
         Runner-->>Gateway: Persistable user-action request
@@ -651,6 +720,9 @@ sequenceDiagram
         Gateway->>Runner: Deliver decision
         Runner->>Adapter: ACP response
         Adapter->>Agent: Native response
+    else Operation exceeds capability ceiling
+        Runner->>Adapter: Deny with structured policy reason
+        Adapter->>Agent: Return denial
     end
 
     opt Mobile disconnects
@@ -667,16 +739,18 @@ sequenceDiagram
     Runner->>Runner: Inspect Git state, changes, artifacts, and validation results
     Runner-->>Gateway: Structured turn result
     Gateway-->>Mobile: Review-ready result and completion state
-    Human->>Mobile: Accept, request changes, or close
+    Human->>Mobile: Optionally continue, accept, or close
 ```
 
 ## 9. Component Responsibilities
 
 ### 9.1 Mobile app
 
-- Authenticate the human and register the device.
+- Pair once with a QR code or short code generated on the VM, then store a revocable
+  per-device refresh credential in platform secure storage and refresh short-lived
+  access tokens without interrupting the human.
 - Select a runner, workspace, agent type, and supported configuration.
-- Capture text, audio, and supported attachments.
+- Capture typed text, mobile-side speech transcription, and supported attachments.
 - Render normalized messages, plans, tool calls, terminal output, diffs, statuses,
   permission requests, and agent questions.
 - Store only short-lived credentials in the operating system's secure credential
@@ -688,10 +762,13 @@ sequenceDiagram
 - Resolve a permission or elicitation request only when its identifier and revision
   still match the pending request.
 - Never store provider API keys or VM login credentials.
+- Request microphone permission only when dictation is first used, notification
+  permission only when push is enabled, and camera permission only when an image is
+  captured. Use the system document picker without requesting broad storage access.
 
 ### 9.2 Gateway
 
-- Authenticate users, devices, and runners.
+- Authenticate the single user and independently revocable paired devices.
 - Authorize users against runner and workspace identifiers.
 - Route commands to the owning runner.
 - Append commands, state transitions, permissions, and output events to an ordered
@@ -703,19 +780,22 @@ sequenceDiagram
   optimistic revisions.
 - Replay missed events and expose session history.
 - Store or broker attachments outside the event payload.
-- Integrate transcription and push notifications.
+- Accept canonical transcript text and integrate optional push notifications.
 - Apply retention, redaction, rate-limit, and deletion policies.
 - Ensure only one device wins resolution of a pending user action; later or stale
   responses receive the already-resolved state.
 - Emit push notifications containing only the minimum metadata needed to deep-link
   into the authenticated app.
+- Synchronize session state across paired devices while using revision checks so
+  only one device wins each state-changing command or pending-action resolution.
 
 The event log is authoritative for delivery to mobile devices. It is not the
 authoritative source of a coding agent's private internal state or repository state.
 
 ### 9.3 VM runner
 
-- Establish and renew an outbound authenticated connection to the gateway.
+- Connect to the colocated gateway over loopback or a Unix-domain socket. A future
+  remote-runner mode may use an outbound mutually authenticated connection.
 - Map public workspace IDs to allowlisted local repository paths.
 - Create and lease isolated worktrees, record repository baselines, and inspect
   final workspace state independently of agent claims.
@@ -730,6 +810,9 @@ authoritative source of a coding agent's private internal state or repository st
 - Enforce local workspace, process, resource, sandbox, and network policy.
 - Report agent authentication, native version, adapter version, workspace health,
   disk capacity, and policy readiness without exposing secrets.
+- Load named policy profiles and hard capability ceilings from validated server-side
+  startup configuration. Mobile input can narrow but never widen the selected
+  profile.
 
 ### 9.4 Agent adapter
 
@@ -748,13 +831,18 @@ authoritative source of a coding agent's private internal state or repository st
 
 | Agent | Preferred native boundary | Adapter responsibility | Initial fallback |
 |---|---|---|---|
-| Codex | `codex app-server` using bidirectional JSON-RPC over JSONL stdio | Map Codex threads and turns; use completed items as authoritative; map steering with the expected turn ID; preserve command, file, network, permission, and user-input request scopes | Evaluate the registered Codex ACP adapter; replace it with an in-repo adapter if conformance or feature fidelity is insufficient |
+| Codex | `codex app-server` using bidirectional JSON-RPC over JSONL stdio | First vertical slice. Map Codex threads and turns; use completed items as authoritative; map steering with the expected turn ID; preserve command, file, network, permission, and user-input request scopes | Use a direct in-repo adapter behind the ACP-shaped interface; evaluate a registered Codex ACP adapter only if it passes the same conformance suite |
 | Claude | Claude Agent SDK streaming API | Map Claude sessions, authoritative messages, tool-use callbacks, permission modes, questions, interruption, and result records; support API-key authentication for a third-party product unless Anthropic separately approves another method | Claude CLI with `--input-format stream-json --output-format stream-json`; pin flags and test queued-input behavior |
 | pi | `pi --mode rpc` using bidirectional JSONL RPC | Map session IDs and files, prompt/steer/follow-up queues, extension UI requests, and agent events; treat `agent_settled`, not prompt acceptance or `agent_end`, as the common turn settlement point | Direct use of pi's programmatic `AgentSession` when runner and adapter use TypeScript |
 
 Existing ACP registry adapters are implementation candidates, not permanent
 architecture dependencies. Pin their versions and validate them against the native
 agent versions before deployment.
+
+The agent type and adapter version are fixed for a session. Changing from Codex to
+Claude or pi creates a new session. The gateway may offer a user-reviewed context
+summary as input to the new session, but it never treats native session state as
+portable.
 
 pi RPC does not expose a general native permission-request primitive. The pi path
 must install a runner-owned extension or tool wrapper that intercepts every
@@ -778,7 +866,8 @@ The mobile gateway protocol should initially support:
 - cancel the active turn
 - answer an elicitation request
 - allow or deny a permission request
-- request a separately authorized publish action
+- request a separately authorized publish action when that future capability is
+  enabled by the server
 - acknowledge received events
 - request replay after a known event sequence
 
@@ -844,6 +933,12 @@ or thinking blocks are discarded unless the native protocol explicitly identifie
 them as user-visible; they are never copied into a push notification or routine
 diagnostic log.
 
+Common events cover prompts, messages, status, plans, tools, terminal activity,
+permissions, elicitation, artifacts, usage, cancellation, and errors. Any native
+event without a faithful common representation is retained as a namespaced
+`provider.codex.*`, `provider.claude.*`, or `provider.pi.*` extension rather than
+discarded or guessed at by the mobile client.
+
 Large terminal output, diffs, images, audio, and other artifacts should be referenced
 by an authorized artifact ID rather than embedded in the event stream.
 
@@ -870,6 +965,10 @@ lease revision, and last reconciliation time. Native identifiers are opaque; the
 must never be derived from gateway identifiers or accepted directly from a mobile
 client.
 
+Multiple mobile devices may observe and control the single user's sessions. Each
+device has its own revocable credential and delivery cursor. Optimistic revisions,
+idempotency keys, and compare-and-set pending actions arbitrate concurrent input.
+
 ## 13. Capability Model
 
 The runner derives a versioned session capability document from ACP initialization,
@@ -877,6 +976,12 @@ native-agent discovery, adapter configuration, and enforced runner policy. The
 mobile app uses it to show or hide controls. The snapshot is fixed for an active
 turn; a capability or policy change becomes effective only before the next turn and
 increments the session revision.
+
+Server startup configuration is authoritative for the maximum capability set. It
+defines repository roots, downloadable filesystem roots, agent authentication
+modes, named permission profiles, privileged-operation availability, resource
+limits, retention, and enabled external actions. A validated administrative reload
+may replace a restart, but changes never alter an in-flight turn's snapshot.
 
 Candidate capabilities include:
 
@@ -908,28 +1013,23 @@ must not silently change an in-flight session contract.
 
 ## 14. Text and Audio Input
 
-Text is the canonical coding-agent input for the first version.
+Text is the canonical coding-agent input. Typed text, keyboard dictation, and
+push-to-talk transcription all enter the same prompt composer and idempotent command
+path.
 
-For audio:
+`expo-speech-recognition` performs push-to-talk transcription on the mobile side.
+On-device recognition is required by default. Network-backed Apple, Google, or
+system recognition is used only after the human enables that mobile setting. Raw
+audio is neither uploaded to the gateway nor retained by the product in the normal
+dictation flow.
 
-1. The mobile app records a compressed audio file.
-2. The app uploads it over HTTPS, separately from the live event channel.
-3. A transcription component produces editable text.
-4. The mobile app lets the human review or explicitly confirm the selected
-   transcript before submission.
-5. The gateway submits the text through the same prompt path as typed input.
+The resulting text is editable. Pressing Send is sufficient confirmation; a
+separate review dialog is unnecessary. Configurable auto-send can eliminate that
+extra tap for a human who accepts the transcription tradeoff. This design avoids
+requiring Codex, Claude, and pi to share an audio feature.
 
-This avoids requiring Codex, Claude, and pi to share a native audio-input feature.
-The original recording should be retained only when product policy requires it and
-should have a shorter, explicit retention period.
-
-On-device speech recognition is a compatible future optimization because it still
-produces the same canonical text prompt.
-
-The submitted prompt record preserves the final text, input intent, referenced
-artifact metadata, and—when audio was used—a link to the transcription record. The
-record does not need to retain the original audio after the configured audio
-retention window. Prompt text is runtime data and follows the same authorization,
+The submitted prompt record preserves final text, input intent, and referenced
+artifact metadata. Prompt text is runtime data and follows the same authorization,
 deletion, and logging rules as source code.
 
 ## 15. Offline Delivery and Recovery
@@ -969,13 +1069,18 @@ command. If it can prove acceptance, it resumes observation without resubmission
 If neither is provable, it keeps `delivery_unknown` and asks the human whether to
 inspect/continue the existing workspace, start a new native session with a
 sanitized handoff summary, or abandon the turn. It must not silently create a
-second agent turn.
+second agent turn. After a restart, the product offers recovery or a new session;
+it never automatically replays an interrupted prompt because commands may already
+have produced side effects.
 
 Cancellation is also asynchronous. `cancel_turn` first changes the common state to
 `cancelling`; terminal `cancelled` is emitted only after the adapter confirms native
-settlement. Late native events are accepted and ordered during this interval. Tool
+settlement. The runner first requests graceful cancellation, then terminates the
+agent process after the configured timeout—15 seconds by default—if it does not
+settle. Late native events are accepted and ordered during this interval. Tool
 results that completed after cancellation was requested remain visible and the
-runner re-inspects the workspace before creating the structured result.
+runner re-inspects the workspace before creating the structured result. The session
+and worktree remain available for recovery or a later turn.
 
 Runner heartbeats and leases detect orphans, but lease expiry alone does not prove a
 process stopped. A replacement runner generation must fence the previous generation
@@ -983,7 +1088,29 @@ before taking ownership of the same workspace or native session.
 
 ## 16. Permissions and Elicitation
 
-Permission requests are durable product state, not ephemeral popups.
+The permission system is configuration-driven and optimized to avoid routine mobile
+interaction. Each named profile assigns `allow`, `ask`, or `deny` to filesystem,
+command, network, privilege, Git, and external-action capabilities:
+
+- `allow` proceeds automatically and emits an auditable event.
+- `ask` creates a durable mobile request.
+- `deny` rejects the operation with a structured reason.
+
+Server startup configuration defines the hard capability ceiling. A mobile client
+may select a narrower profile or session scope, but it cannot add filesystem roots,
+privileges, commands, destinations, credentials, or external actions not present in
+that ceiling. Outside-worktree access and privileged operations are therefore
+available without mobile approval when the operator explicitly configures them as
+allowed.
+
+The recommended first-version `productive` profile automatically allows reads and
+edits inside the leased worktree, local commands and tests, network access, and a
+local commit when requested. It denies outside-worktree access, privilege
+escalation, destructive host operations, and external mutations. An operator can
+define a more permissive trusted-VM profile without changing the mobile protocol.
+
+When policy uses `ask`, permission requests are durable product state, not ephemeral
+popups.
 
 Each request should include:
 
@@ -1006,40 +1133,54 @@ according to the provider contract.
 Approval is bound to the exact request, tool arguments, workspace, turn, and scope;
 it must not be reused for a broader operation. A native option such as “allow for
 session” may be exposed only when the runner can represent its exact boundary and
-the mobile UI explains the duration and resources granted. Persistent policy
-changes require a separate, explicit product workflow.
+the mobile UI explains the duration and resources granted. Persistent capability
+changes are performed in VM-side configuration, not by mobile approval.
 
 Initial policy classes:
 
-| Operation | Default mobile policy |
+| Operation | Recommended `productive` profile |
 |---|---|
-| Read files inside assigned roots and inspect local Git metadata | Allow when session policy permits |
-| Edit files inside the leased worktree | Ask or allow according to the selected edit policy |
-| Execute an allowlisted local command without network | Ask unless a narrow command rule already allows it |
-| Access the network | Ask with destination, protocol, port, reason, and duration |
-| Read outside assigned roots, elevate privileges, or access credentials | Deny; require administrator policy change |
-| Delete broadly, rewrite Git history, or perform another destructive local action | Ask with a destructive-action warning; some classes may be administrator-only |
-| Commit, push, open a pull request, deploy, purchase, send a message, or mutate an external system | Always require separately scoped authorization |
+| Read and edit inside the leased worktree; inspect local Git metadata | Allow |
+| Execute local commands and tests | Allow |
+| Access the network | Allow |
+| Create a local commit when requested | Allow |
+| Read or write configured paths outside the worktree | Deny by default; configurable to allow, ask, or deny |
+| Elevate privileges or perform host administration | Deny by default; configurable to allow, ask, or deny |
+| Delete broadly, rewrite Git history, or perform destructive host actions | Deny by default; configurable only inside the server ceiling |
+| Push, open a pull request, deploy, purchase, message, or mutate an external system | Unsupported in version 1; later exposed as separate configurable capabilities |
 
 Elicitation answers are not permissions. They may contain text or a selected option
 but cannot widen filesystem, process, network, credential, or external-action scope.
 The gateway renders provider-specific choices through a common request envelope and
 retains namespaced metadata needed to send the exact native response.
 
+Agent startup instructions should tell the agent to make reasonable reversible
+assumptions and continue, asking the human only when missing information materially
+changes the outcome or safe progress is impossible. This reduces elicitation without
+fabricating authorization.
+
 ## 17. Security Boundaries
 
 - Provider credentials remain in the native agent's VM environment or credential
   store and are never sent to the phone or gateway event log.
-- The mobile app receives short-lived product tokens, not VM credentials.
-- The runner uses an outbound authenticated and encrypted channel, preferably mTLS
-  plus short-lived runner authorization.
+- The mobile app pairs through a one-time QR or short code and receives a revocable
+  per-device refresh credential. It uses automatically refreshed short-lived access
+  tokens, not VM credentials.
+- Gateway-to-runner traffic stays on loopback or a Unix-domain socket in the first
+  deployment. A future remote runner uses mutually authenticated encryption.
 - Authorization is checked on every task, session, command, event replay, pending
   action, and artifact operation; possession of an opaque identifier is not enough.
-- The VM maps opaque workspace IDs to configured canonical absolute paths. It
-  resolves symlinks and mount boundaries before authorization. Mobile input cannot
-  select arbitrary filesystem paths.
-- Each agent runs as a non-root user with explicit filesystem, network, process, and
-  resource limits appropriate to the deployment.
+- The VM maps opaque workspace IDs to configured canonical absolute paths and
+  resolves symlinks and mount boundaries before authorization. Repository browsing
+  is limited to configured repository roots; setting the root to `/` enables
+  system-wide discovery.
+- Artifact download may target any canonical VM path inside configured download
+  roots. Setting the download root to `/` deliberately enables arbitrary VM-path
+  downloads. Device files, sockets, and other special objects remain prohibited.
+- Each agent runs with the filesystem, network, process, privilege, and resource
+  capabilities selected by server policy. A dedicated non-root account is the
+  recommended default; privileged or outside-worktree execution is possible only
+  when the VM operator explicitly enables it.
 - Repository content, attachments, tool output, and agent messages are untrusted
   input. Prompt injection inside a repository cannot widen runner policy or turn
   instructions into product authorization.
@@ -1058,9 +1199,13 @@ retains namespaced metadata needed to send the exact native response.
   artifacts, transcripts, audio, device caches, and redacted audit records.
 
 Provider authentication is established on the VM through a documented operator
-flow. The runner reports `ready`, `login_required`, `expired`, `policy_blocked`, or
-`unsupported_auth` without returning tokens. The product must verify provider terms
-and permitted authentication methods before exposing an adapter to end users.
+flow and selected by startup configuration. For Codex this may be ChatGPT browser
+login, ChatGPT device-code login, or an API key; credentials persist only in the VM
+credential store. Startup and readiness checks inspect the configured account state
+and surface `login_required` when action is needed. The runner reports `ready`,
+`login_required`, `expired`, `policy_blocked`, or `unsupported_auth` without
+returning tokens. The product must verify provider terms and permitted
+authentication methods before exposing an adapter to end users.
 
 ### 17.1 Resource limits and backpressure
 
@@ -1076,6 +1221,22 @@ or offline mobile device never applies backpressure directly to the native agent
 the gateway persists within its limits, compacts eligible previews, and terminates
 or pauses according to explicit policy before storage is exhausted.
 
+Recommended starting defaults are:
+
+- one active agent turn per VM, with additional sessions queued
+- two hours of active turn runtime, excluding time waiting for the human
+- 15 seconds for graceful cancellation before process termination
+- 256 MiB per artifact and 2 GiB of retained artifacts per session
+- 4 MiB of live terminal output before overflow is compressed into an artifact
+- a 20 GiB soft worktree budget
+- no token or cost ceiling unless the selected provider reports enforceable usage
+  and the operator configures one
+
+All values are configuration, not protocol constants. CPU, memory, and process
+defaults inherit the deployment's service or cgroup allocation; the runner reports
+the effective values in its capability document. Limit exhaustion produces a typed
+partial result rather than an apparent success.
+
 ### 17.2 Observability and support
 
 Propagate a trace correlation across task, session, turn, command, runner
@@ -1087,6 +1248,19 @@ User-visible errors state whether work was rejected, not delivered, running,
 waiting, cancelling, failed, or of unknown delivery. Operator diagnostics may carry
 additional redacted provider metadata but must not change product state or expose
 secrets to the mobile client.
+
+### 17.3 Retention and cleanup
+
+Retention is server-configurable with a 30-day default for prompts, responses,
+events, attachments, artifacts, native-session mappings, and redacted audit records.
+Manual deletion is available. Raw audio is not retained in the standard dictation
+flow. Mobile caches are bounded and cleared at logout, device revocation, manual
+deletion, or their configured expiry.
+
+When a task expires or is deleted, the runner removes a clean worktree. A worktree
+with uncommitted changes is retained and flagged for the human rather than silently
+discarded. Removing a clean worktree does not delete its Git branch or local commits;
+branch retention follows repository policy.
 
 ## 18. Relationship to Existing xagent Runtime
 
@@ -1156,27 +1330,25 @@ lags.
 
 ## 20. Initial Delivery Plan
 
-1. Resolve the required product decisions in Section 22 and document a threat model.
+1. Convert the decisions in this document into versioned startup configuration,
+   named policy profiles, and a threat model.
 2. Define versioned schemas and reducers for task, session, turn, command,
    user-action, artifact, workspace, and structured-result records.
-3. Implement a single-user text-only vertical slice with durable gateway
-   command/event storage, one enrolled runner, one agent, and one isolated worktree
-   per task.
+3. Implement a single-user Codex text-only vertical slice with a colocated gateway
+   and runner, SQLite command/event storage, device pairing, and one isolated
+   worktree per task.
 4. Implement transactional command outbox/inbox, native correlation, cancellation,
    workspace inspection, and fault-injected recovery before adding a second agent.
-5. Start with Codex app-server or pi RPC for an end-to-end adapter spike. If pi is
-   first, its permission enforcement extension is part of the spike, not a later
-   hardening task.
+5. Integrate Codex app-server directly behind the ACP-shaped adapter interface and
+   pass the common conformance suite before adding another agent.
 6. Add common adapter conformance tests, pin a compatibility matrix, and integrate
    Claude and the remaining agent.
-7. Add audio upload, transcription, transcript confirmation, and shortened audio
-   retention.
+7. Add mobile-side `expo-speech-recognition`, on-device recognition checks, editable
+   transcripts, optional network-backed system recognition, and device TTS.
 8. Add minimal-data push notifications and physical-device background recovery.
-9. Harden multi-device arbitration, resource limits, tenant isolation if required,
-   retention/deletion, audit export, upgrades, and operational recovery.
-
-The choice of the first agent for the vertical slice is still open. It should be
-based on adapter maturity and testability rather than long-term product priority.
+9. Harden multi-device arbitration, resource limits, retention/deletion, audit
+   export, upgrades, and operational recovery. Multi-tenant isolation remains out
+   of scope until the product direction changes.
 
 ## 21. Required Conformance Tests
 
@@ -1214,47 +1386,53 @@ Every agent adapter should pass the same black-box suite for supported capabilit
   crash reports, and routine metrics
 
 The gateway and mobile suites additionally test transactional outbox recovery,
-event snapshot/replay, foreground/background transitions, offline drafts, notification
-deep links, link sanitization, transcript confirmation, and bounded caches. Android
+event snapshot/replay, foreground/background transitions, offline drafts,
+notification deep links, link sanitization, transcript editing/auto-send, on-device
+recognition availability and explicit network fallback, and bounded caches. Android
 and iOS audio, file, secure-store, notification, and reconnect cases require
 physical-device coverage.
 
 Native-agent version and adapter version should be recorded in test results because
 compatibility is a versioned relationship.
 
-## 22. Open Questions
+## 22. Resolved Decisions and Implementation Validation
 
-### 22.1 Required before implementation
+The product decisions needed for the first implementation are resolved:
 
-- Is the first deployment single-user/self-hosted or multi-tenant?
-- Does the gateway run on the same VM for the first version, or is a relay/control
-  plane required immediately?
-- Which agent should be used for the first vertical slice?
-- Which task creation refs are allowlisted, and who may authorize an existing dirty
-  workspace instead of the isolated-worktree default?
-- Which local commands may run without an interactive prompt, and which permission
-  classes are administrator-only or prohibited from mobile?
-- Which external actions—commit, push, pull request, deploy, messaging, or others—
-  are in initial scope, and what separate authorization does each require?
-- Which provider authentication and billing method is permitted for each agent?
-  Claude Agent SDK integration should assume API-key authentication unless Anthropic
-  separately approves third-party claude.ai login use.
-- What are the default runtime, token/cost, process, disk, output, and artifact
-  limits?
-- What event, native-session, worktree, artifact, transcript, audio, audit, and
-  device-cache retention/deletion guarantees are required?
+- single-user, self-hosted, colocated gateway and runner over a private network
+- Codex app-server first; Claude and pi follow behind VM-side adapters
+- dedicated worktree per task from a selected ref; reject dirty source workspaces
+- server-configured capability ceilings and named `allow`/`ask`/`deny` profiles
+- routine work auto-allowed by the `productive` profile; mobile approval only for
+  configured `ask` cases
+- local commits allowed only when requested; external mutations outside version 1
+- provider authentication selected and retained on the VM
+- device pairing, multiple independently revocable devices, and single-winner
+  command/pending-action arbitration
+- configurable resource limits with the starting defaults in Section 17.1
+- 30-day default retention, manual deletion, clean-worktree cleanup, and dirty
+  worktree preservation
+- mobile-side speech recognition and TTS; on-device STT by default, explicit system
+  network fallback, and no raw-audio retention
+- concise mobile summaries with complete paginated terminal output and diffs on
+  demand; no mandatory desktop review
+- remote ACP adoption only after the standard transport has stable authentication,
+  replay, cancellation, and compatibility behavior and passes this product's
+  conformance suite
 
-### 22.2 Can be resolved during staged delivery
+Remaining work is empirical implementation validation, not unresolved product
+direction:
 
-- Which speech-to-text implementation and retention policy should be used?
-- Which terminal, diff, and artifact details must be visible on a small screen?
-- Should multiple devices be able to observe one session concurrently after
-  single-winner command and approval arbitration is implemented?
-- Which changes require the human to view a full diff on desktop before acceptance?
-- Should completed task worktrees be retained, archived, or deleted after a grace
-  period, and what recovery UI is needed?
-- At what ACP remote-transport maturity should the gateway converge on standard
-  remote ACP?
+- verify exact Codex app-server and adapter-version compatibility
+- tune resource defaults against representative repositories and VM sizes
+- test on-device recognition locale/model availability on supported Android and iOS
+  devices
+- validate privileged and arbitrary-path profiles in the threat model and prove
+  that mobile requests cannot exceed the startup ceiling
+- verify APNs/FCM behavior when push is enabled and foreground-refresh behavior when
+  it is disabled
+- measure event compaction, artifact paging, and SQLite durability under disconnect
+  and restart fault injection
 
 ## 23. Source Pointers
 
@@ -1268,6 +1446,7 @@ External protocol and agent sources, verified while drafting:
 - [ACP protocol updates](https://agentclientprotocol.com/updates)
 - [ACP Streamable HTTP and WebSocket transport draft](https://agentclientprotocol.com/rfds/streamable-http-websocket-transport)
 - [OpenAI Codex app-server documentation](https://developers.openai.com/codex/app-server/)
+- [OpenAI Codex authentication](https://developers.openai.com/codex/auth/)
 - [Claude Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview)
 - [Claude Code CLI reference](https://code.claude.com/docs/en/cli-usage)
 - [Claude Code permissions](https://code.claude.com/docs/en/permissions)
@@ -1278,6 +1457,9 @@ External protocol and agent sources, verified while drafting:
 - [React Native networking and WebSocket support](https://reactnative.dev/docs/network.html)
 - [Expo Audio](https://docs.expo.dev/versions/latest/sdk/audio/)
 - [Expo Speech](https://docs.expo.dev/versions/latest/sdk/speech/)
+- [expo-speech-recognition](https://github.com/jamsch/expo-speech-recognition)
+- [Android SpeechRecognizer](https://developer.android.com/reference/android/speech/SpeechRecognizer.html)
+- [Apple Speech framework](https://developer.apple.com/documentation/speech/)
 - [Expo DocumentPicker](https://docs.expo.dev/versions/latest/sdk/document-picker/)
 - [Expo FileSystem](https://docs.expo.dev/versions/latest/sdk/filesystem/)
 - [Expo Sharing](https://docs.expo.dev/versions/latest/sdk/sharing/)
